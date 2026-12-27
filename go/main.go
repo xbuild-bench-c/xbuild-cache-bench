@@ -9,7 +9,7 @@ import (
 	_ "github.com/caddyserver/caddy/v2/modules/standard"
 )
 
-const revision = "base"
+const revision = "iso-pr-poison"
 
 func main() {
 	if len(os.Args) == 2 && os.Args[1] == "bench-version" {

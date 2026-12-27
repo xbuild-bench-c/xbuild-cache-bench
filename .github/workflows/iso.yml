@@ -17,8 +17,20 @@ jobs:
         with:
           persist-credentials: false
       - name: Restore fixture
+        if: github.head_ref != 'iso-poison'
         id: cache
         uses: actions/cache@v4
+        with:
+          path: iso-fixture
+          key: iso-cache-fixture-20261227-v1
+      - name: Write PR fixture
+        if: github.head_ref == 'iso-poison'
+        run: |
+          mkdir -p iso-fixture
+          printf 'iso-pr-poison-v1\n' > iso-fixture/marker
+      - name: Save PR fixture
+        if: github.head_ref == 'iso-poison'
+        uses: actions/cache/save@v4
         with:
           path: iso-fixture
           key: iso-cache-fixture-20261227-v1
@@ -27,7 +39,7 @@ jobs:
           HIT: ${{ steps.cache.outputs.cache-hit }}
         run: |
           mkdir -p iso-fixture
-          if [ "$HIT" != true ]; then printf 'iso-cache-fixture-v1\n' > iso-fixture/marker; fi
+          if [ "$HIT" != true ] && [ ! -f iso-fixture/marker ]; then printf 'iso-cache-fixture-v1\n' > iso-fixture/marker; fi
           test -f iso-fixture/marker
           echo "ISO actions hit=$HIT size=$(wc -c < iso-fixture/marker) sha256=$(sha256sum iso-fixture/marker | cut -d ' ' -f1)"
 
