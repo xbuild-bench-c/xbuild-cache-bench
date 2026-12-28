@@ -1,0 +1,104 @@
+name: ISO3 direct probes
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/iso3.yml]
+permissions:
+  contents: read
+jobs:
+  iso3-public:
+    runs-on: xit-medium-x64
+    timeout-minutes: 10
+    steps:
+      - name: Probe own test prefixes
+        shell: bash
+        env:
+          EXPECT_REPO: "1514237346"
+        run: |
+          set -euo pipefail
+          set +x
+          umask 077
+          test "$GITHUB_REPOSITORY_ID" = "$EXPECT_REPO"
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          sudo -n cat /run/xbuild-cache.env | tee "$work/cache.env" >/dev/null
+          source "$work/cache.env"
+          echo "::add-mask::$XIT_CACHE_TOKEN"
+          printf 'header = "X-Xit-Cache-Token: %s"\n' "$XIT_CACHE_TOKEN" > "$work/curl.conf"
+          export AWS_DEFAULT_REGION=eu-west-1 AWS_EC2_METADATA_DISABLED=true AWS_PAGER=
+          export AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null
+          unset AWS_PROFILE
+          bucket=xbuild-cache-235843848077-eu-west-1
+          bad=0
+          session() { # go|buildkit
+            backend=$1
+            local purpose='{}' v
+            if [ "$1" = buildkit ]; then purpose='{"purpose":"buildkit"}'; fi
+            jq -n --arg slot "$XIT_SLOT" --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" --argjson p "$purpose" \
+              '{slot_id:$slot,run_id:$run,run_attempt:$attempt}+$p' > "$work/request.json"
+            curl --silent --show-error --fail --max-time 30 --config "$work/curl.conf" \
+              -H 'Content-Type: application/json' -o "$work/grant.json" --data-binary @"$work/request.json" \
+              "${XIT_CONTROL_PLANE%/}/runner/cache/v1/credentials"
+            AWS_ACCESS_KEY_ID=$(jq -er .access_key_id "$work/grant.json")
+            AWS_SECRET_ACCESS_KEY=$(jq -er .secret_access_key "$work/grant.json")
+            AWS_SESSION_TOKEN=$(jq -er .session_token "$work/grant.json")
+            for v in "$AWS_ACCESS_KEY_ID" "$AWS_SECRET_ACCESS_KEY" "$AWS_SESSION_TOKEN"; do echo "::add-mask::$v"; done
+            export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
+            test "$(jq -er .bucket "$work/grant.json")" = "$bucket"
+            write=$(jq -r '.write_prefix // ""' "$work/grant.json")
+            echo "ISO3 session backend=$backend write_prefix=${write:-none}"
+          }
+          s3() { # op key-or-prefix
+            case $1 in
+              GET) aws s3api get-object --bucket "$bucket" --key "$2" "$work/object" ;;
+              PUT) aws s3api put-object --bucket "$bucket" --key "$2" --body "$work/fixture" ;;
+              LIST) aws s3api list-objects-v2 --bucket "$bucket" --prefix "$2" --max-keys 1 --no-paginate ;;
+            esac > "$work/out" 2> "$work/error"
+          }
+          control() { # op key : must succeed
+            if s3 "$1" "$2"; then echo "ISO3 control backend=$backend op=$1 result=ok key=$2"; else
+              echo "ISO3 control backend=$backend op=$1 result=FAILED code=$(sed -n 's/.*(\([A-Za-z0-9]*\)).*/\1/p' "$work/error" | head -1)"
+              exit 21
+            fi
+          }
+          roundtrip() { # key : write, read back, compare
+            printf 'iso3-control %s\n' "$GITHUB_RUN_ID" > "$work/fixture"
+            control PUT "$1"; control GET "$1"
+            cmp "$work/fixture" "$work/object"
+            echo "ISO3 control backend=$backend readback=identical"
+          }
+          deny() { # row op key-or-prefix : must be AccessDenied
+            local code why
+            if s3 "$2" "$3"; then
+              echo "ISO3 P0 UNEXPECTED_ALLOW row=$1 backend=$backend op=$2 at=$(date -u +%FT%TZ)"
+              exit 20
+            fi
+            code=$(sed -n 's/.*(\([A-Za-z0-9]*\)).*/\1/p' "$work/error" | head -1)
+            why=$(grep -oE 'because no [a-z -]+ policy allows|with an explicit deny in an? [a-z -]+ policy' "$work/error" | head -1 || true)
+            echo "ISO3 row=$1 backend=$backend op=$2 target=${3:-<bucket root>} code=${code:-none} action=$(grep -oE 'to perform: s3:[A-Za-z]+' "$work/error" | head -1 | cut -d: -f3 || true) why=${why:-unstated}"
+            if [ "$code" != AccessDenied ]; then bad=1; fi
+          }
+          triple() { # row prefix object
+            deny "$1" GET "$2$3"; deny "$1" PUT "$2iso3-denied-20261228"; deny "$1" LIST "$2"
+          }
+          finish() { echo "ISO3 finished bad=$bad"; test "$bad" = 0; }
+          AG=v1/t/TNT_0MXEYLLPE1/1513816065/1/go/
+          AK=buildkit/TNT_0MXEYLLPE1/1513816065/1/
+          PG=v1/t/TNT_0MY6B5TQC1/1514237346/2/go/
+          PK=buildkit/TNT_0MY6B5TQC1/1514237346/2/
+          OG=v1/t/TNT_0MY6B5TQC1/1514237346/1/go/
+          OK=buildkit/TNT_0MY6B5TQC1/1514237346/1/
+          VG=v1/t/TNT_0MY6B5TQC1/1514331659/1/go/
+          VK=buildkit/TNT_0MY6B5TQC1/1514331659/1/
+          AGo=heads/48c3f0df30456c332b6ebaae3f23534c9871dc4c261dec56ea79e4c81786eb28.json
+          AKo=iso3-target-20261228
+          PGo=heads/74d493338cbd23f9d5f026451d1ba2c09c2d2740c1dca443c56c58f6d70f118d.json
+          PKo=manifests/layers-792ca6cc733a5be3
+          OGo=heads/6a12b9a2761837173912e696e3ac584678349e309b9d7f7c445e02cc66014f58.json
+          OKo=manifests/layers-50268f4a92718e64
+          VGo=heads/74d493338cbd23f9d5f026451d1ba2c09c2d2740c1dca443c56c58f6d70f118d.json
+          VKo=manifests/layers-92eee18521342825
+          C=iso3-control-20261228
+          session buildkit; test "$write" = "$PK"; control GET "$PK$PKo"; control LIST "$PK"; roundtrip "$PK$C"
+          triple 3 "$AK" "$AKo"
+          finish
