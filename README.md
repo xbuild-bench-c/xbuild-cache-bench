@@ -37,3 +37,5 @@ The collector closes successful measurement PRs without merging and restores the
 The results directory contains separate waiter JSON and stderr files plus `jobs.csv`. Each measured job has one row. Queue and wall times are separate. Step durations include setup, tests, builds and post steps. Restore time within a setup action is included in that action's duration. Cache evidence contains matched phrases and reported sizes. Blank values mean the metric was unavailable. XBuild rows use read-only Logs Insights queries in scratch, eu-west-1. The collector joins job IDs to final metrics through slots. Only named fields are retained.
 
 Warm run XB0-1798402517024174000
+
+<!-- iso5 marker 2026-12-28 pull_request_target fork isolation probe -->
