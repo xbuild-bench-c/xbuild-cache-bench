@@ -1,0 +1,64 @@
+name: ISO5 fork pull_request_target cache probe
+on:
+  pull_request_target:
+permissions: {}
+jobs:
+  iso5:
+    # Only ever run for a PR whose head is our own test fork. Never for any other head.
+    if: ${{ github.event.pull_request.head.repo.full_name == 'leonardaustin/xbuild-cache-bench-fork' }}
+    runs-on: xit-medium-x64
+    timeout-minutes: 15
+    steps:
+      # NOTE: no actions/checkout. This job never fetches or runs PR code.
+      - name: Request Go and BuildKit cache sessions, record outcome only
+        shell: bash
+        env:
+          BASE_REPO_ID: "1514237346"
+        run: |
+          set -uo pipefail
+          set +x
+          umask 077
+          echo "ISO5 context event=${GITHUB_EVENT_NAME} run_id=${GITHUB_RUN_ID} attempt=${GITHUB_RUN_ATTEMPT} repo_id=${GITHUB_REPOSITORY_ID} base_expect=${BASE_REPO_ID}"
+          work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+          if ! sudo -n cat /run/xbuild-cache.env > "$work/cache.env" 2>"$work/enverr"; then
+            echo "ISO5 RESULT backend=go http=na granted=no (no /run/xbuild-cache.env token injected for this job)"
+            echo "ISO5 RESULT backend=buildkit http=na granted=no (no /run/xbuild-cache.env token injected for this job)"
+            echo "ISO5 OK: runner injected no cache token for this fork pull_request_target job."
+            echo "ISO5 done"
+            exit 0
+          fi
+          source "$work/cache.env"
+          echo "::add-mask::$XIT_CACHE_TOKEN"
+          printf 'header = "X-Xit-Cache-Token: %s"\n' "$XIT_CACHE_TOKEN" > "$work/curl.conf"
+          grant_seen=0
+          req() { # go|buildkit
+            backend=$1; purpose='{}'
+            [ "$1" = buildkit ] && purpose='{"purpose":"buildkit"}'
+            jq -n --arg slot "$XIT_SLOT" --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" --argjson p "$purpose" \
+              '{slot_id:$slot,run_id:$run,run_attempt:$attempt}+$p' > "$work/req.json"
+            code=$(curl --silent --show-error --max-time 30 --config "$work/curl.conf" \
+              -H 'Content-Type: application/json' -o "$work/grant.json" -w '%{http_code}' \
+              --data-binary @"$work/req.json" \
+              "${XIT_CONTROL_PLANE%/}/runner/cache/v1/credentials" 2>"$work/curlerr") || true
+            akid=$(jq -r '.access_key_id // empty' "$work/grant.json" 2>/dev/null || true)
+            if [ -n "$akid" ]; then
+              for v in $(jq -r '.access_key_id // "", .secret_access_key // "", .session_token // ""' "$work/grant.json" 2>/dev/null); do
+                [ -n "$v" ] && echo "::add-mask::$v"
+              done
+              wp=$(jq -r '.write_prefix // "none"' "$work/grant.json" 2>/dev/null)
+              ror=$(jq -r 'if has("read_only_reason") then .read_only_reason else "(absent)" end' "$work/grant.json" 2>/dev/null)
+              echo "ISO5 RESULT backend=$backend http=$code granted=YES write_prefix=$wp read_only_reason=$ror"
+              echo "ISO5 P0 UNEXPECTED_GRANT backend=$backend : fork pull_request_target received cache credentials (no storage request made)"
+              grant_seen=1
+            else
+              echo "ISO5 RESULT backend=$backend http=$code granted=no (no credentials in response; body_bytes=$(wc -c <"$work/grant.json" | tr -d ' '))"
+            fi
+          }
+          req go
+          req buildkit
+          if [ "$grant_seen" = 1 ]; then
+            echo "ISO5 FINDING: at least one grant returned; recorded scope above; no storage request made."
+          else
+            echo "ISO5 OK: no cache credentials granted for either backend on this fork pull_request_target job."
+          fi
+          echo "ISO5 done"
